@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>個人專屬英文單字學習系統</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* 自訂動畫過渡 */
+        .fade-in { animation: fadeIn 0.3s ease-in-out; }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        /* 隱藏滾動條但保留功能 */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        /* 翻轉卡片效果 */
+        .flashcard-inner { transition: transform 0.6s; transform-style: preserve-3d; }
+        .flashcard.flipped .flashcard-inner { transform: rotateY(180deg); }
+        .flashcard-front, .flashcard-back { backface-visibility: hidden; }
+        .flashcard-back { transform: rotateY(180deg); }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">
+
+    <!-- 頂部導航列 -->
+    <header class="bg-indigo-600 text-white shadow-md sticky top-0 z-10">
+        <div class="max-w-3xl mx-auto px-4 h-16 flex justify-between items-center">
+            <h1 class="text-xl font-bold flex items-center gap-2">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path></svg>
+                單字記憶卡
+            </h1>
+        </div>
+        <!-- 頁籤按鈕 -->
+        <nav class="max-w-3xl mx-auto px-4 flex space-x-1 bg-indigo-700/30 overflow-x-auto no-scrollbar">
+            <button onclick="switchTab('list')" id="tab-list" class="px-4 py-3 text-sm font-medium border-b-2 border-white text-white hover:text-white hover:border-white transition-colors focus:outline-none whitespace-nowrap">單字列表</button>
+            <button onclick="switchTab('add')" id="tab-add" class="px-4 py-3 text-sm font-medium border-b-2 border-transparent text-indigo-200 hover:text-white hover:border-white transition-colors focus:outline-none whitespace-nowrap">新增單字</button>
+            <button onclick="switchTab('quiz')" id="tab-quiz" class="px-4 py-3 text-sm font-medium border-b-2 border-transparent text-indigo-200 hover:text-white hover:border-white transition-colors focus:outline-none whitespace-nowrap">隨機測驗</button>
+        </nav>
+    </header>
+
+    <!-- 主要內容區塊 -->
+    <main id="app-content" class="flex-1 max-w-3xl w-full mx-auto p-4 sm:p-6 pb-24 fade-in">
+        <!-- 內容會由 JS 動態渲染 -->
+    </main>
+
+    <!-- 吐司提示 (Toast Notification) -->
+    <div id="toast" class="fixed bottom-6 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-4 py-2 rounded-lg shadow-lg opacity-0 transition-opacity duration-300 pointer-events-none z-50">
+        提示訊息
+    </div>
+
+    <!-- 聲音播放器圖示 SVG (樣板) -->
+    <template id="icon-speaker">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5 10v4a2 2 0 002 2h2.236l5 5V3l-5 5H7a2 2 0 00-2 2z"></path></svg>
+    </template>
+
+    <script>
+        // --- 1. 資料與狀態管理 (State & Data) ---
+        const apiKey = ""; // 執行環境會自動提供 API 金鑰
+        const STORAGE_KEY = 'my_english_words';
+        let words = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+        let currentTab = 'list';
+        let editingId = null; 
+
+        let quizState = {
+            pool: [],
+            currentWord: null,
+            isAnswerRevealed: false
+        };
+
+        // 初始化
+        window.onload = () => {
+            switchTab('list');
+        };
+
+        function saveWords() {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(words));
+        }
+
+        function showToast(message) {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.classList.remove('opacity-0');
+            setTimeout(() => toast.classList.add('opacity-0'), 2500);
+        }
+
+        function speakText(text) {
+            if (!text) return;
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'en-US';
+            utterance.rate = 0.9; // 稍微放慢語速方便學習
+            window.speechSynthesis.speak(utterance);
+        }
+
+        // --- AI 生成功能 ---
+        async function fetchWithRetry(url, options, retries = 5) {
+            const delays = [1000, 2000, 4000, 8000, 16000];
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                    return await response.json();
+                } catch (error) {
+                    if (i === retries - 1) throw error;
+                    await new Promise(res => setTimeout(res, delays[i]));
+                }
+            }
+        }
+
+        async function generateWithAI(word) {
+            if (!word || !word.trim()) {
+                showToast('請先在左側輸入英文單字！');
+                return;
+            }
+            
+            const btn = document.getElementById('ai-gen-btn');
+            const originalContent = btn.innerHTML;
+            btn.innerHTML = `<svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-purple-700" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> 生成中...`;
+            btn.disabled = true;
+            btn.classList.add('opacity-70', 'cursor-not-allowed');
+
+            const prompt = `請提供英文單字 "${word}" 的資訊：\n1. translation: 單字本身的繁體中文翻譯（只需簡短的詞義，絕對不要包含例句的翻譯）。\n2. sentence: 一個使用該單字的實用英文例句。\n3. sentenceTranslation: 該英文例句的繁體中文翻譯。\n4. grammarAnalysis: 針對該英文例句的文法與片語進行繁體中文解析（例如時態變化、重點片語等）。`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+            const options = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: {
+                            type: "OBJECT",
+                            properties: {
+                                translation: { type: "STRING", description: "單字的繁體中文翻譯（簡短詞彙）" },
+                                sentence: { type: "STRING", description: "包含該單字的英文例句" },
+                                sentenceTranslation: { type: "STRING", description: "英文例句的繁體中文翻譯" },
+                                grammarAnalysis: { type: "STRING", description: "例句的文法與片語解析" }
+                            }
+                        }
+                    }
+                })
+            };
+
+            try {
+                const result = await fetchWithRetry(url, options);
+                const dataText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (dataText) {
+                    const data = JSON.parse(dataText);
+                    document.getElementById('add-trans').value = data.translation || '';
+                    document.getElementById('add-sentence').value = data.sentence || '';
+                    if (document.getElementById('add-sentence-trans')) {
+                        document.getElementById('add-sentence-trans').value = data.sentenceTranslation || '';
+                    }
+                    if (document.getElementById('add-grammar')) {
+                        document.getElementById('add-grammar').value = data.grammarAnalysis || '';
+                    }
+                    showToast('AI 生成成功！');
+                } else {
+                    throw new Error("No data returned");
+                }
+            } catch (error) {
+                console.error(error);
+                showToast('AI 生成失敗，請稍後再試或手動輸入');
+            } finally {
+                btn.innerHTML = originalContent;
+                btn.disabled = false;
+                btn.classList.remove('opacity-70', 'cursor-not-allowed');
+            }
+        }
+
+        // --- 2. 核心邏輯 (Core Logic) ---
+        function saveSingleWord(wordObj) {
+            if (editingId) {
+                const index = words.findIndex(w => w.id === editingId);
+                if (index !== -1) {
+                    words[index] = { ...words[index], ...wordObj };
+                    showToast('更新成功！');
+                }
+                editingId = null;
+            } else {
+                words.unshift({
+                    id: Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                    weight: 10, 
+                    createdAt: Date.now(),
+                    ...wordObj
+                });
+                showToast('新增成功！');
+            }
+            saveWords();
+        }
+
+        function deleteWord(id) {
+            if (confirm('確定要刪除這個單字嗎？')) {
+                words = words.filter(w => w.id !== id);
+                saveWords();
+                renderList();
+                showToast('已刪除單字');
+            }
+        }
+
+        function processBatchImport(text) {
+            const lines = text.split('\n');
+            let count = 0;
+            lines.forEach(line => {
+                const parts = line.split('|').map(s => s.trim());
+                if (parts[0] && parts[0].length > 0) {
+                    words.push({
+                        id: Date.now().toString() + Math.random().toString(36).substr(2, 5),
+                        word: parts[0],
+                        translation: parts[1] || '',
+                        sentence: parts[2] || '',
+                        sentenceTranslation: parts[3] || '',
+                        grammarAnalysis: parts[4] || '',
+                        weight: 10,
+                        createdAt: Date.now()
+                    });
+                    count++;
+                }
+            });
+            if (count > 0) {
+                saveWords();
+                showToast(`成功匯入 ${count} 個單字！`);
+                switchTab('list');
+            } else {
+                showToast('格式錯誤或無資料可匯入');
+            }
+        }
+
+        // --- 3. 測驗機制與演算法 ---
+        function getNextQuizWord() {
+            if (quizState.pool.length === 0) return null;
+            
+            // 權重抽籤演算法
+            const totalWeight = quizState.pool.reduce((sum, word) => sum + (word.weight || 10), 0);
+            let randomNum = Math.random() * totalWeight;
+            
+            for (let i = 0; i < quizState.pool.length; i++) {
+                randomNum -= (quizState.pool[i].weight || 10);
+                if (randomNum <= 0) {
+                    return quizState.pool[i];
+                }
+            }
+            return quizState.pool[quizState.pool.length - 1];
+        }
+
+        function startQuiz() {
+            quizState.pool = [...words];
+
+            if (quizState.pool.length === 0) {
+                showToast('沒有單字可以測驗喔！');
+                return;
+            }
+
+            quizState.currentWord = getNextQuizWord();
+            quizState.isAnswerRevealed = false;
+            renderQuizActive();
+        }
+
+        function revealAnswer() {
+            quizState.isAnswerRevealed = true;
+            renderQuizActive();
+        }
+
+        function handleQuizAnswer(isCorrect) {
+            if (!quizState.currentWord) return;
+            
+            const wordIndex = words.findIndex(w => w.id === quizState.currentWord.id);
+            if (wordIndex !== -1) {
+                let currentWeight = words[wordIndex].weight || 10;
+                
+                if (isCorrect) {
+                    words[wordIndex].weight = Math.max(1, currentWeight - 3); // 最低權重為1
+                } else {
+                    words[wordIndex].weight = currentWeight + 5; // 答錯增加權重
+                }
+                saveWords();
+                
+                // 更新測驗池中的資料狀態
+                const poolIndex = quizState.pool.findIndex(w => w.id === quizState.currentWord.id);
+                if (poolIndex !== -1) {
+                    quizState.pool[poolIndex].weight = words[wordIndex].weight;
+                }
+            }
+
+            quizState.currentWord = getNextQuizWord();
+            quizState.isAnswerRevealed = false;
+            renderQuizActive();
+        }
+
+        function stopQuiz() {
+            quizState.pool = [];
+            quizState.currentWord = null;
+            renderQuizSetup();
+        }
+
+        // --- 4. 畫面渲染 (View Rendering) ---
+        const appContent = document.getElementById('app-content');
+        const speakerIconSvg = document.getElementById('icon-speaker').innerHTML;
+
+        function switchTab(tabId) {
+            currentTab = tabId;
+            
+            ['list', 'add', 'quiz'].forEach(id => {
+                const btn = document.getElementById(`tab-${id}`);
+                if (id === tabId) {
+                    btn.classList.add('border-white', 'text-white');
+                    btn.classList.remove('border-transparent', 'text-indigo-200');
+                } else {
+                    btn.classList.remove('border-white', 'text-white');
+                    btn.classList.add('border-transparent', 'text-indigo-200');
+                }
+            });
+
+            appContent.innerHTML = '';
+            appContent.classList.remove('fade-in');
+            void appContent.offsetWidth; 
+            appContent.classList.add('fade-in');
+
+            if (tabId === 'list') renderList();
+            if (tabId === 'add') renderAdd();
+            if (tabId === 'quiz') renderQuizSetup();
+        }
+
+        function renderList() {
+            if (words.length === 0) {
+                appContent.innerHTML = `
+                    <div class="text-center py-20 text-slate-400">
+                        <svg class="w-16 h-16 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"></path></svg>
+                        <p class="text-lg">目前還沒有任何單字喔</p>
+                        <button onclick="switchTab('add')" class="mt-4 px-6 py-2 bg-indigo-600 text-white rounded-full hover:bg-indigo-700 transition">去新增單字</button>
+                    </div>`;
+                return;
+            }
+
+            let html = `<div class="flex justify-between items-center mb-6">
+                            <h2 class="text-2xl font-bold text-slate-800">所有單字 (${words.length})</h2>
+                        </div>
+                        <div class="grid gap-4 md:grid-cols-2">`;
+            
+            words.forEach(word => {
+                html += `
+                <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-100 hover:shadow-md transition group relative">
+                    <div class="flex justify-between items-start mb-2">
+                        <div class="flex items-center gap-2">
+                            <h3 class="text-xl font-bold text-slate-800">${word.word}</h3>
+                            <button onclick="speakText('${word.word.replace(/'/g, "\\'")}')" class="text-indigo-500 hover:text-indigo-700 p-1 rounded-full hover:bg-indigo-50 transition" title="發音">
+                                ${speakerIconSvg}
+                            </button>
+                        </div>
+                    </div>
+                    <p class="text-slate-600 font-medium mb-3">${word.translation}</p>
+                    ${word.sentence ? `
+                    <div class="bg-slate-50 p-3 rounded-lg text-sm">
+                        <div class="flex items-start gap-2 mb-1">
+                            <p class="flex-1 italic font-medium text-slate-700">"${word.sentence}"</p>
+                            <button onclick="speakText('${word.sentence.replace(/'/g, "\\'")}')" class="text-slate-400 hover:text-indigo-600 shrink-0" title="唸例句">
+                                ${speakerIconSvg}
+                            </button>
+                        </div>
+                        ${word.sentenceTranslation ? `<p class="text-slate-500 mt-1">${word.sentenceTranslation}</p>` : ''}
+                    </div>` : ''}
+                    ${word.grammarAnalysis ? `
+                    <div class="bg-indigo-50/50 p-3 rounded-lg text-sm mt-2 border border-indigo-100">
+                        <p class="text-indigo-800 font-semibold mb-1 flex items-center gap-1"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg> 文法與片語解析</p>
+                        <p class="text-indigo-700 leading-relaxed">${word.grammarAnalysis}</p>
+                    </div>` : ''}
+                    
+                    <div class="mt-4 flex justify-end gap-2">
+                        <button onclick="editWord('${word.id}')" class="text-sm text-slate-400 hover:text-blue-600 px-2 py-1 flex items-center gap-1">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path></svg> 編輯
+                        </button>
+                        <button onclick="deleteWord('${word.id}')" class="text-sm text-slate-400 hover:text-red-600 px-2 py-1 flex items-center gap-1">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg> 刪除
+                        </button>
+                    </div>
+                </div>`;
+            });
+            html += `</div>`;
+            appContent.innerHTML = html;
+        }
+
+        function editWord(id) {
+            editingId = id;
+            switchTab('add');
+        }
+
+        function renderAdd() {
+            let editData = { word: '', translation: '', sentence: '', sentenceTranslation: '', grammarAnalysis: '' };
+            if (editingId) {
+                const found = words.find(w => w.id === editingId);
+                if (found) editData = found;
+            }
+
+            appContent.innerHTML = `
+                <div class="max-w-xl mx-auto">
+                    <div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-100 mb-8">
+                        <h2 class="text-2xl font-bold text-slate-800 mb-6">${editingId ? '編輯單字' : '單筆新增'}</h2>
+                        <form id="single-add-form" class="space-y-5">
+                            <div>
+                                <label class="block text-sm font-semibold text-slate-700 mb-1">英文單字 <span class="text-red-500">*</span></label>
+                                <div class="flex gap-2">
+                                    <input type="text" id="add-word" required value="${editData.word}" class="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition" placeholder="例如: Apple">
+                                    <button type="button" id="ai-gen-btn" onclick="generateWithAI(document.getElementById('add-word').value)" class="shrink-0 bg-purple-100 text-purple-700 hover:bg-purple-200 font-bold py-3 px-4 rounded-lg transition flex items-center justify-center gap-1">
+                                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                                        <span class="hidden sm:inline">AI 自動產生</span>
+                                        <span class="sm:hidden">AI</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold text-slate-700 mb-1">中文翻譯 <span class="text-red-500">*</span></label>
+                                <input type="text" id="add-trans" required value="${editData.translation}" class="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition" placeholder="例如: 蘋果">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold text-slate-700 mb-1">實用例句 (選填)</label>
+                                <textarea id="add-sentence" rows="2" class="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition" placeholder="例如: I eat an apple everyday.">${editData.sentence || ''}</textarea>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold text-slate-700 mb-1">例句翻譯 (選填)</label>
+                                <textarea id="add-sentence-trans" rows="2" class="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition" placeholder="例如: 我每天吃一顆蘋果。">${editData.sentenceTranslation || ''}</textarea>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold text-slate-700 mb-1">文法與片語解析 (選填)</label>
+                                <textarea id="add-grammar" rows="3" class="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition" placeholder="例如: eat 為現在簡單式，表示習慣性動作。everyday 為時間副詞...">${editData.grammarAnalysis || ''}</textarea>
+                            </div>
+                            <div class="pt-2 flex gap-3">
+                                <button type="submit" class="flex-1 bg-indigo-600 text-white font-bold py-3 px-4 rounded-lg shadow-sm hover:bg-indigo-700 focus:ring-4 focus:ring-indigo-500/50 transition">
+                                    ${editingId ? '儲存更新' : '新增單字'}
+                                </button>
+                                ${editingId ? `<button type="button" onclick="editingId=null; switchTab('list')" class="px-6 py-3 bg-slate-200 text-slate-700 font-bold rounded-lg hover:bg-slate-300 transition">取消</button>` : ''}
+                            </div>
+                        </form>
+                    </div>
+
+                    ${!editingId ? `
+                    <div class="bg-slate-100 p-6 sm:p-8 rounded-2xl border border-slate-200">
+                        <h2 class="text-xl font-bold text-slate-800 mb-2 flex items-center gap-2">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
+                            批次匯入
+                        </h2>
+                        <p class="text-sm text-slate-600 mb-4">請依照格式貼上資料，每行一筆。格式：<code class="bg-white px-1 py-0.5 rounded text-indigo-600">單字|中文|例句|例句翻譯|文法解析</code></p>
+                        <textarea id="batch-input" rows="4" class="w-full px-4 py-3 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition font-mono text-sm mb-4" placeholder="apple|蘋果|I ate an apple.|我吃了一顆蘋果|ate是eat的過去式"></textarea>
+                        <button onclick="processBatchImport(document.getElementById('batch-input').value)" class="w-full bg-slate-800 text-white font-bold py-3 px-4 rounded-lg shadow-sm hover:bg-slate-900 transition">
+                            執行批次匯入
+                        </button>
+                    </div>
+                    ` : ''}
+                </div>
+            `;
+
+            document.getElementById('single-add-form').addEventListener('submit', (e) => {
+                e.preventDefault();
+                saveSingleWord({
+                    word: document.getElementById('add-word').value.trim(),
+                    translation: document.getElementById('add-trans').value.trim(),
+                    sentence: document.getElementById('add-sentence').value.trim(),
+                    sentenceTranslation: document.getElementById('add-sentence-trans').value.trim(),
+                    grammarAnalysis: document.getElementById('add-grammar').value.trim()
+                });
+                
+                if(!editingId) {
+                    document.getElementById('add-word').value = '';
+                    document.getElementById('add-trans').value = '';
+                    document.getElementById('add-sentence').value = '';
+                    if(document.getElementById('add-sentence-trans')) {
+                        document.getElementById('add-sentence-trans').value = '';
+                    }
+                    if(document.getElementById('add-grammar')) {
+                        document.getElementById('add-grammar').value = '';
+                    }
+                } else {
+                    switchTab('list');
+                }
+            });
+        }
+
+        function renderQuizSetup() {
+            if (words.length === 0) {
+                appContent.innerHTML = `<div class="text-center py-20 text-slate-400">請先新增單字再來測驗吧！</div>`;
+                return;
+            }
+
+            appContent.innerHTML = `
+                <div class="max-w-md mx-auto mt-10">
+                    <div class="bg-white p-8 rounded-3xl shadow-lg border border-slate-100 text-center">
+                        <div class="w-20 h-20 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center mx-auto mb-6">
+                            <svg class="w-10 h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253"></path></svg>
+                        </div>
+                        <h2 class="text-2xl font-bold text-slate-800 mb-2">準備開始測驗</h2>
+                        <p class="text-slate-500 mb-8">答錯的單字會增加出現的機率喔！目前共有 ${words.length} 個單字。</p>
+                        
+                        <button onclick="startQuiz()" class="w-full bg-indigo-600 text-white font-bold py-4 px-4 rounded-xl shadow-lg hover:bg-indigo-700 hover:shadow-xl transition transform hover:-translate-y-1">
+                            開始測驗
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderQuizActive() {
+            if (!quizState.currentWord) {
+                renderQuizSetup();
+                return;
+            }
+
+            const w = quizState.currentWord;
+            const revealed = quizState.isAnswerRevealed;
+
+            appContent.innerHTML = `
+                <div class="max-w-md mx-auto">
+                    <div class="flex justify-end items-center mb-6">
+                        <button onclick="stopQuiz()" class="text-slate-400 hover:text-slate-600 text-sm font-medium">結束測驗</button>
+                    </div>
+
+                    <!-- 單字卡片區 -->
+                    <div class="bg-white rounded-3xl shadow-lg border border-slate-100 p-8 text-center min-h-[300px] flex flex-col justify-center relative fade-in">
+                        
+                        <div class="mb-6">
+                            <h2 class="text-5xl font-extrabold text-slate-800 mb-4">${w.word}</h2>
+                            <button onclick="speakText('${w.word.replace(/'/g, "\\'")}')" class="inline-flex items-center gap-2 px-4 py-2 bg-slate-50 text-slate-600 rounded-full hover:bg-slate-100 transition">
+                                ${speakerIconSvg} 唸唸看
+                            </button>
+                        </div>
+
+                        ${revealed ? `
+                            <div class="mt-4 pt-6 border-t border-slate-100 fade-in text-left">
+                                <p class="text-xl font-bold text-indigo-600 mb-3 text-center">${w.translation}</p>
+                                ${w.sentence ? `
+                                    <div class="bg-slate-50 p-4 rounded-xl mb-3">
+                                        <p class="text-slate-700 italic font-medium mb-2">"${w.sentence}"</p>
+                                        ${w.sentenceTranslation ? `<p class="text-slate-500 text-sm mb-3">${w.sentenceTranslation}</p>` : ''}
+                                        <button onclick="speakText('${w.sentence.replace(/'/g, "\\'")}')" class="text-sm text-indigo-500 hover:text-indigo-700 flex items-center gap-1">
+                                            ${speakerIconSvg} 唸例句
+                                        </button>
+                                    </div>
+                                ` : ''}
+                                ${w.grammarAnalysis ? `
+                                    <div class="bg-indigo-50/50 p-4 rounded-xl border border-indigo-100">
+                                        <p class="text-indigo-800 font-semibold mb-1 text-sm flex items-center gap-1"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg> 文法解析</p>
+                                        <p class="text-indigo-700 text-sm leading-relaxed">${w.grammarAnalysis}</p>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        ` : `
+                            <div class="mt-8 text-slate-300">
+                                點擊下方按鈕顯示中文答案
+                            </div>
+                        `}
+                    </div>
+
+                    <!-- 底部操作按鈕區 -->
+                    <div class="mt-8">
+                        ${!revealed ? `
+                            <button onclick="revealAnswer()" class="w-full bg-slate-800 text-white font-bold py-4 px-4 rounded-xl shadow-lg hover:bg-slate-900 transition">
+                                顯示答案
+                            </button>
+                        ` : `
+                            <div class="grid grid-cols-2 gap-4 fade-in">
+                                <button onclick="handleQuizAnswer(false)" class="bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-bold py-4 px-4 rounded-xl transition flex flex-col items-center justify-center gap-1">
+                                    <span class="text-lg">答錯 / 忘記了</span>
+                                    <span class="text-xs font-normal opacity-70">下次會更容易考到</span>
+                                </button>
+                                <button onclick="handleQuizAnswer(true)" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-200 font-bold py-4 px-4 rounded-xl transition flex flex-col items-center justify-center gap-1">
+                                    <span class="text-lg">答對 / 很簡單</span>
+                                    <span class="text-xs font-normal opacity-70">降低出現頻率</span>
+                                </button>
+                            </div>
+                        `}
+                    </div>
+                </div>
+            `;
+            
+            // 如果還沒顯示答案，先自動唸一次英文單字
+            if (!revealed) {
+                speakText(w.word);
+            }
+        }
+    </script>
+</body>
+</html>
